@@ -1,6 +1,7 @@
 ﻿using System.Net.Http.Json;
 using glebNehuelbutaInventario.Abstractions;
 using glebNehuelbutaInventario.Configuration;
+using glebNehuelbutaInventario.Models;
 using Microsoft.Extensions.Options;
 
 namespace glebNehuelbutaInventario.Services;
@@ -8,6 +9,8 @@ namespace glebNehuelbutaInventario.Services;
 public class YoubimExportService(
     ILogger<YoubimExportService> logger,
     IHttpClientFactory httpClientFactory,
+    IExcelConsolidationService consolidationService,
+    IEmailNotificationService emailNotificationService,
     IOptions<ExportSettings> options) : IInventoryExportService
 {
     private readonly ExportSettings _settings = options.Value;
@@ -22,9 +25,13 @@ public class YoubimExportService(
 
         logger.LogInformation("Iniciando exportación para {Count} edificios...", _settings.BuildingIds.Count);
 
+        var report = new ExportProcessReport { StartTime = DateTime.Now };
+        var downloadedFiles = new List<(int BuildingId, string FilePath)>();
+
         try
         {
-            Directory.CreateDirectory(_settings.OutputDirectory);
+            var downloadDirectory = Path.Combine(_settings.OutputDirectory, "download");
+            Directory.CreateDirectory(downloadDirectory);
 
             var client = httpClientFactory.CreateClient("YoubimClient");
 
@@ -41,12 +48,21 @@ public class YoubimExportService(
                 client.DefaultRequestHeaders.Add("x-auth-secret-key", _settings.AuthSecretKey);
             }
 
+            // FASE 1: Descargar secuencialmente todos los edificios
             for (int i = 0; i < _settings.BuildingIds.Count; i++)
             {
                 if (cancellationToken.IsCancellationRequested) break;
 
                 var buildingId = _settings.BuildingIds[i];
-                await DownloadBuildingExcelAsync(client, buildingId, cancellationToken);
+                var detail = new BuildingExecutionDetail { BuildingId = buildingId };
+                report.BuildingDetails.Add(detail);
+
+                var savedFilePath = await DownloadBuildingExcelAsync(client, buildingId, downloadDirectory, detail, cancellationToken);
+
+                if (!string.IsNullOrWhiteSpace(savedFilePath))
+                {
+                    downloadedFiles.Add((buildingId, savedFilePath));
+                }
 
                 bool isLastItem = i == _settings.BuildingIds.Count - 1;
                 if (!isLastItem && _settings.DelayBetweenRequestsSeconds > 0)
@@ -58,19 +74,43 @@ public class YoubimExportService(
                 }
             }
 
-            logger.LogInformation("Proceso de exportación finalizado.");
+            logger.LogInformation("Peticiones a la API finalizadas. Archivos descargados: {Downloaded}/{Expected}.",
+                downloadedFiles.Count, _settings.BuildingIds.Count);
+
+            // FASE 2: Consolidar una vez finalizadas todas las peticiones
+            if (downloadedFiles.Count > 0 && !cancellationToken.IsCancellationRequested)
+            {
+                await consolidationService.ConsolidateFilesAsync(downloadedFiles, report, cancellationToken);
+            }
+
+            logger.LogInformation("Proceso diario finalizado.");
         }
         catch (TaskCanceledException)
         {
-            logger.LogWarning("Proceso de exportación cancelado por detención del servicio.");
+            logger.LogWarning("Proceso cancelado por detención del servicio.");
+            report.GeneralErrorMessage = "El proceso fue cancelado por detención del servicio.";
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Ocurrió un error general durante la exportación.");
+            report.GeneralErrorMessage = ex.Message;
+        }
+        finally
+        {
+            report.EndTime = DateTime.Now;
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await emailNotificationService.SendProcessSummaryAsync(report, cancellationToken);
+            }
         }
     }
 
-    private async Task DownloadBuildingExcelAsync(HttpClient client, int buildingId, CancellationToken cancellationToken)
+    private async Task<string?> DownloadBuildingExcelAsync(
+        HttpClient client,
+        int buildingId,
+        string downloadDirectory,
+        BuildingExecutionDetail detail,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -88,7 +128,10 @@ public class YoubimExportService(
                 var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
                 logger.LogError("Error HTTP {StatusCode} al exportar BuildingId {BuildingId}. Detalle: {Error}",
                     response.StatusCode, buildingId, errorContent);
-                return;
+
+                detail.IsDownloaded = false;
+                detail.StatusMessage = $"Error API HTTP {(int)response.StatusCode} ({response.StatusCode})";
+                return null;
             }
 
             var serverFileName = response.Content.Headers.ContentDisposition?.FileName?.Trim('"');
@@ -97,17 +140,24 @@ public class YoubimExportService(
                 : serverFileName;
 
             var fileName = $"Building_{buildingId}_{DateTime.Now:yyyyMMdd_HHmmss}_{baseName}";
-            var fullPath = Path.Combine(_settings.OutputDirectory, fileName);
+            var fullPath = Path.Combine(downloadDirectory, fileName);
 
             await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
             await contentStream.CopyToAsync(fileStream, cancellationToken);
 
-            logger.LogInformation("Archivo guardado correctamente: {FullPath}", fullPath);
+            detail.IsDownloaded = true;
+            detail.StatusMessage = "Descargado; pendiente de consolidación.";
+
+            logger.LogInformation("Archivo descargado en: {FullPath}", fullPath);
+            return fullPath;
         }
         catch (Exception ex) when (ex is not TaskCanceledException)
         {
             logger.LogError(ex, "Fallo al descargar el archivo para BuildingId {BuildingId}", buildingId);
+            detail.IsDownloaded = false;
+            detail.StatusMessage = $"Error de conexión: {ex.Message}";
+            return null;
         }
     }
 }
