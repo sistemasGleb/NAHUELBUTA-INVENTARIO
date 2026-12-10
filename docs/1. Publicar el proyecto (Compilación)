@@ -1,0 +1,7 @@
+1) - Publicación a "Autocontenida" (Solución más efectiva)
+Ejecuta este comando exacto en tu máquina de desarrollo para publicar:
+
+bash
+
+dotnet publish .\glebNehuelbutaInventario.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o C:\App\gleb\servicios\glebNehuelbutaInventario\code
+

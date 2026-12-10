@@ -1,0 +1,26 @@
+Instalar como Servicio de Windows
+
+1 - Abre PowerShell o Símbolo del sistema (CMD) como Administrador y ejecuta los siguientes comandos:
+
+2 - Crear el servicio
+sc.exe create "GlebNahuelbutaInventario" binPath= "C:\App\gleb\servicios\glebNahuelbutaInventario\code\glebNehuelbutaInventario.exe" start= auto DisplayName= "Gleb Nahuelbuta - Exportación Inventario YouBIM"
+
+(Nota: El espacio después de binpath= y start= es estrictamente obligatorio por la sintaxis de Windows).
+
+3 - Configurar descripción y recuperación automática ante fallos
+sc.exe description "GlebNahuelbutaInventario" "Servicio diario para exportar, consolidar y notificar inventarios desde la API de YouBIM."
+sc.exe failure "GlebNahuelbutaInventario" reset= 86400 actions= restart/60000/restart/60000/restart/60000
+
+4 - Iniciar el servicio
+sc.exe start "GlebNahuelbutaInventario"
+
+
+5. Verificación y Auditoría
+Estado del servicio: Ejecuta 
+
+sc.exe query "GlebNehuelbutaInventarioService" o abre services.msc para confirmar que el estado es RUNNING.
+Logs de auditoría: Verifica que se haya creado automáticamente la carpeta C:\Servicios\glebNehuelbutaInventario\Logs\ con el archivo inventario-YYYYMMDD.log.
+
+
+6 - Eliminar el servicio
+sc.exe delete "GlebNahuelbutaInventario"
