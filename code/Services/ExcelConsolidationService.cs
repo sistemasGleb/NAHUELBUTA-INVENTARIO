@@ -155,7 +155,7 @@ public class ExcelConsolidationService(
 
             targetSheet.Columns().AdjustToContents();
 
-            var outputFileName = $"{_settings.ConsolidatedFilePrefix}_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx";
+            var outputFileName = $"{_settings.ConsolidatedFilePrefix}_{DateTime.Now:yyyyMMdd}.xlsx";
             var outputPath = Path.Combine(consolidateDir, outputFileName);
 
             consolidatedWorkbook.SaveAs(outputPath);
