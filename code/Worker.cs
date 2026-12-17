@@ -18,7 +18,7 @@ public class Worker(
         if (_settings.RunImmediately)
         {
             logger.LogWarning("Modo prueba activo (RunImmediately = true). Ejecutando exportación inmediata...");
-            await exportService.ExportAllBuildingsAsync(stoppingToken);
+            await exportService.ExportListBuildingsAsync(stoppingToken);
         }
 
         while (!stoppingToken.IsCancellationRequested)
@@ -36,7 +36,7 @@ public class Worker(
                 break;
             }
 
-            await exportService.ExportAllBuildingsAsync(stoppingToken);
+            await exportService.ExportListBuildingsAsync(stoppingToken);
         }
     }
 
