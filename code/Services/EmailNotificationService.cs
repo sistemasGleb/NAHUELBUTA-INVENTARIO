@@ -44,7 +44,7 @@ public class EmailNotificationService(
             }
 
             var statusLabel = GetOverallStatusText(report);
-            message.Subject = $"{_settings.SubjectPrefix} Resumen Ejecución Diaria - {statusLabel} ({report.EndTime:dd/MM/yyyy})";
+            message.Subject = $"{_settings.SubjectPrefix} Resumen Descarga Diaria - {statusLabel} ({report.EndTime:dd/MM/yyyy})";
 
             var bodyBuilder = new BodyBuilder
             {
@@ -120,7 +120,7 @@ public class EmailNotificationService(
         <body>
             <div class="container">
                 <div class="header">
-                    <h2>Resumen de Exportación y Consolidación de Inventario</h2>
+                    <h2>Resumen de Descarga de Inventario</h2>
                 </div>
                 <div class="content">
         """);
@@ -132,27 +132,24 @@ public class EmailNotificationService(
             sb.Append($"<div style=\"background:#f8d7da;color:#842029;padding:12px;border-radius:4px;margin-bottom:15px;\"><strong>Error General:</strong> {WebUtility.HtmlEncode(report.GeneralErrorMessage)}</div>");
         }
 
-        var consolidatedDisplay = string.IsNullOrWhiteSpace(report.ConsolidatedFilePath)
+        var downloadedFileDisplay = string.IsNullOrWhiteSpace(report.DownloadedFilePath)
             ? "No generado"
-            : WebUtility.HtmlEncode(report.ConsolidatedFilePath);
+            : WebUtility.HtmlEncode(report.DownloadedFilePath);
 
         sb.Append($"""
                     <div class="summary-box">
                         <p><strong>Inicio de ejecución:</strong> {report.StartTime:dd/MM/yyyy HH:mm:ss}</p>
                         <p><strong>Término de ejecución:</strong> {report.EndTime:dd/MM/yyyy HH:mm:ss} (Duración: {report.Duration:mm\:ss} min)</p>
-                        <p><strong>Edificios procesados:</strong> {report.SuccessfulBuildingsCount} exitosos / {report.FailedBuildingsCount} con error</p>
-                        <p><strong>Total registros consolidados:</strong> {report.TotalRecordsConsolidated:N0}</p>
-                        <p><strong>Archivo consolidado:</strong> {consolidatedDisplay}</p>
+                        <p><strong>Edificios incluidos en la descarga:</strong> {report.SuccessfulBuildingsCount} de {report.BuildingDetails.Count}</p>
+                        <p><strong>Archivo descargado:</strong> {downloadedFileDisplay}</p>
                     </div>
 
-                    <h3>Detalle por Edificio (BuildingId)</h3>
+                    <h3>Detalle de Edificios Solicitados (BuildingId)</h3>
                     <table>
                         <thead>
                             <tr>
                                 <th>BuildingId</th>
                                 <th>Descarga API</th>
-                                <th>Consolidación</th>
-                                <th>Registros</th>
                                 <th>Observación</th>
                             </tr>
                         </thead>
@@ -165,16 +162,10 @@ public class EmailNotificationService(
                 ? "<span class=\"status-ok\">OK</span>"
                 : "<span class=\"status-err\">Falló</span>";
 
-            var consolidateStatus = item.IsConsolidated
-                ? "<span class=\"status-ok\">Procesado</span>"
-                : "<span class=\"status-err\">Error</span>";
-
             sb.Append($"""
                             <tr>
                                 <td><strong>{item.BuildingId}</strong></td>
                                 <td>{downloadStatus}</td>
-                                <td>{consolidateStatus}</td>
-                                <td>{item.RecordsCount:N0}</td>
                                 <td>{WebUtility.HtmlEncode(item.StatusMessage)}</td>
                             </tr>
             """);

@@ -11,6 +11,5 @@ public class ExportSettings
     public string OutputDirectory { get; set; } = string.Empty;
     public string ConsolidatedFilePrefix { get; set; } = "Inventario";
     public string ExecutionTime { get; set; } = "00:00";
-    public int DelayBetweenRequestsSeconds { get; set; } = 2;
     public bool RunImmediately { get; set; } = false;
 }
