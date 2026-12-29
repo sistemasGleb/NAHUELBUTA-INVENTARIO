@@ -1,194 +1,68 @@
 # glebNehuelbutaInventario
 
-Servicio en segundo plano (*Worker Service*) desarrollado en **.NET 10** encargado de consultar diariamente la API de exportación de activos de **YouBIM** para una lista parametrizable de edificios (`BuildingIds`), consolidar todos los registros en un único archivo Excel limpio y enviar un correo electrónico con el resumen HTML del proceso.
+Servicio Windows (Worker Service en **.NET 10**) encargado de automatizar la descarga masiva diaria del inventario de activos desde la API de YouBIM y notificar el resultado por correo electrónico.
 
----
+## Arquitectura y Flujo del Proceso
 
-## Flujo de ejecución y características principales
+El servicio opera bajo un ciclo diario programado (`Worker.cs`) que ejecuta el siguiente flujo:
 
-1. **Programación diaria:** Calcula automáticamente el tiempo de espera hasta la hora exacta configurada en `ExecutionTime` (o ejecuta al instante si `RunImmediately` está en `true` para pruebas locales).
-2. **Descarga secuencial controlada:** Consulta la API de YouBIM edificio por edificio enviando los *headers* `x-auth-identifier` y `x-auth-secret-key`, aplicando una pausa configurable (`DelayBetweenRequestsSeconds`) entre peticiones y guardando cada Excel en la subcarpeta `download\`.
-3. **Consolidación limpia (post-descarga):** Una vez finalizadas todas las peticiones HTTP, extrae los datos de cada archivo descargado omitiendo las filas de metadatos y nombres técnicos, dejando una única fila de encabezado descriptivo (`Id Elemento`, `Id Tipo Elemento`, ..., `SubSector`, `BuildingId`) y guardando el resultado en `consolidate\`.
-4. **Clasificación de archivos:**
-   * Los archivos consolidados exitosamente se mueven a `procesados\`.
-   * Los archivos vacíos, corruptos o con error de lectura se mueven a `error\`.
-5. **Notificación HTML por correo:** Al concluir el flujo, envía un reporte HTML mediante SMTP (`MailKit`) con el estado general, métricas de tiempo, cantidad de registros y detalle por cada `BuildingId`.
-6. **Auditoría con Serilog:** Registra los eventos diarios en la subcarpeta `Logs\` junto al ejecutable del servicio, con retención automática de 30 días.
+1. **Petición Masiva (Batch):** Realiza una única solicitud `POST` a `https://api.youbim.com/api/v1/assets/export` enviando en el cuerpo JSON la lista completa de edificios configurados (`{ "buildingIds": [4428, 4429, ...] }`).
+2. **Autenticación:** Incluye las cabeceras personalizadas `x-auth-identifier` y `x-auth-secret-key` en la solicitud HTTP.
+3. **Almacenamiento en Disco:** Descarga mediante *streaming* el archivo Excel resultante directamente en `OutputDirectory\consolidate` con el formato `{ConsolidatedFilePrefix}_yyyyMMdd.xlsx` (por ejemplo, `D:\inventario\consolidate\Inventario_20261218.xlsx`).
+4. **Trazabilidad y Logs:** Registra la ejecución mediante **Serilog** en consola y en archivos rotativos diarios dentro de `Logs\inventario-.log` junto al ejecutable (con retención de 30 días).
+5. **Notificación por Correo:** Envía un resumen en formato HTML mediante SMTP (`MailKit`) detallando el estado de la ejecución, los `BuildingId` incluidos, la duración y la ruta completa del archivo generado.
 
----
+## Estructura del Proyecto
 
-## Estructura del proyecto
-
-```text
-glebNehuelbutaInventario/
-├── Abstractions/
-│   ├── IEmailNotificationService.cs    # Contrato para envío de correos HTML
-│   ├── IExcelConsolidationService.cs   # Contrato para consolidación de archivos Excel
-│   └── IInventoryExportService.cs      # Contrato del orquestador de exportación
-├── Configuration/
-│   ├── EmailSettings.cs                # Configuración SMTP y destinatarios
-│   └── ExportSettings.cs               # Configuración de API, rutas y horarios
-├── Models/
-│   └── ExportProcessReport.cs          # Modelo de métricas y resultados por edificio
-├── Properties/
-│   └── launchSettings.json             # Variables de entorno para desarrollo local
-├── Services/
-│   ├── EmailNotificationService.cs     # Construcción de reporte HTML y envío vía MailKit
-│   ├── ExcelConsolidationService.cs    # Lectura dinámica, consolidación y movimiento de archivos
-│   └── YoubimExportService.cs          # Consumo HTTP de YouBIM y coordinación del flujo
-├── appsettings.json                    # Archivo principal de configuración
-├── glebNehuelbutaInventario.csproj     # Definición del proyecto .NET 10
-├── Program.cs                          # Configuración de Host, Serilog e Inyección de Dependencias
-├── README.md                           # Documentación técnica y guía de despliegue
-└── Worker.cs                           # BackgroundService que controla el horario diario
-```
-
----
-
-## Estructura de directorios en ejecución (`OutputDirectory`)
-
-Al ejecutarse, el servicio crea y gestiona automáticamente las siguientes subcarpetas dentro de `OutputDirectory` (por ejemplo, `C:\DescargasInventario\Youbim`):
-
-```text
-C:\DescargasInventario\Youbim\
-├── download\       # Descargas temporales recibidas desde la API de YouBIM
-├── consolidate\    # Archivo Excel consolidado final (Inventario_Consolidado_YYYYMMDD_HHmmss.xlsx)
-├── procesados\     # Archivos individuales que se consolidaron con éxito
-└── error\          # Archivos individuales cuya lectura o consolidación falló
-```
-
----
+- `Abstractions/`: Interfaces `IInventoryExportService` e `IEmailNotificationService`.
+- `Configuration/`: Clases de configuración `ExportSettings` y `EmailSettings`.
+- `Models/`: Modelos `ExportProcessReport` y `BuildingExecutionDetail`.
+- `Services/`: Implementaciones `YoubimExportService` y `EmailNotificationService`.
+- `Worker.cs`: Planificador diario en segundo plano (soporta ejecución inmediata vía `RunImmediately`).
+- `Program.cs`: Configuración de Serilog, inyección de dependencias, `HttpClient` (timeout de 5 minutos) y hosting como Servicio de Windows (`GlebNehuelbutaInventarioService`).
 
 ## Configuración (`appsettings.json`)
 
-Antes de desplegar en producción, ajusta los valores de las secciones `ExportSettings` y `EmailSettings`:
+### Sección `ExportSettings`
 
-```json
-{
-  "ExportSettings": {
-    "ApiUrl": "https://youbim.com",
-    "AuthIdentifier": "TU_AUTH_IDENTIFIER",
-    "AuthSecretKey": "TU_AUTH_SECRET_KEY",
-    "BuildingIds": [ 4428, 4429, 4430 ],
-    "OutputDirectory": "C:\\DescargasInventario\\Youbim",
-    "ConsolidatedFilePrefix": "Inventario_Consolidado",
-    "ExecutionTime": "02:30",
-    "DelayBetweenRequestsSeconds": 2,
-    "RunImmediately": false
-  },
-  "EmailSettings": {
-    "Enabled": true,
-    "SmtpHost": "://office365.com",
-    "SmtpPort": 587,
-    "UseSsl": false,
-    "Username": "notificaciones@tudominio.cl",
-    "Password": "TU_PASSWORD_O_APP_PASSWORD",
-    "SenderName": "Servicio Inventario Nahuelbuta",
-    "SenderEmail": "notificaciones@tudominio.cl",
-    "SubjectPrefix": "[Inventario YouBIM]",
-    "Recipients": [
-      "destinatario1@tudominio.cl",
-      "destinatario2@tudominio.cl"
-    ]
-  }
-}
-```
-
-### Parámetros de `ExportSettings`
-
-| Parámetro | Tipo | Descripción |
+| Parámetro | Descripción | Ejemplo |
 | :--- | :--- | :--- |
-| `ApiUrl` | `string` | Endpoint POST de exportación de activos de YouBIM. |
-| `AuthIdentifier` | `string` | Credencial enviada en el header HTTP `x-auth-identifier`. |
-| `AuthSecretKey` | `string` | Llave secreta enviada en el header HTTP `x-auth-secret-key`. |
-| `BuildingIds` | `int[]` | Lista de IDs de edificios a exportar diariamente. |
-| `OutputDirectory` | `string` | Directorio raíz donde se crearán `download`, `consolidate`, `procesados` y `error`. |
-| `ConsolidatedFilePrefix` | `string` | Prefijo del nombre del archivo Excel consolidado. |
-| `ExecutionTime` | `string` | Hora diaria de ejecución en formato 24 horas (`HH:mm`). |
-| `DelayBetweenRequestsSeconds` | `int` | Segundos de pausa entre la descarga de cada edificio. |
-| `RunImmediately` | `bool` | Si es `true`, ejecuta una descarga al iniciar el servicio (usar solo en pruebas locales). |
+| `ApiUrl` | Endpoint de exportación masiva de YouBIM. | `https://api.youbim.com/api/v1/assets/export` |
+| `AuthIdentifier` | Identificador de autenticación (`x-auth-identifier`). | `YB6877...` |
+| `AuthSecretKey` | Llave secreta de autenticación (`x-auth-secret-key`). | `f6ec3e...` |
+| `BuildingIds` | Lista de IDs de edificios a incluir en la descarga masiva. | `[4428, 4429, 4430]` |
+| `OutputDirectory` | Ruta raíz donde se creará la subcarpeta `consolidate`. | `D:\inventario` |
+| `ConsolidatedFilePrefix` | Prefijo del archivo Excel generado. | `Inventario` |
+| `ExecutionTime` | Hora diaria de ejecución en formato 24 horas (`HH:mm`). | `00:00` |
+| `RunImmediately` | Ejecuta una descarga al iniciar el servicio (útil para pruebas). | `false` |
 
-### Parámetros de `EmailSettings`
+### Sección `EmailSettings`
 
-| Parámetro | Tipo | Descripción |
-| :--- | :--- | :--- |
-| `Enabled` | `bool` | Activa (`true`) o desactiva (`false`) el envío del correo de resumen. |
-| `SmtpHost` | `string` | Servidor SMTP de salida (ej. `://office365.com`, `://gmail.com`). |
-| `SmtpPort` | `int` | Puerto SMTP (generalmente `587` para STARTTLS o `465` para SSL). |
-| `UseSsl` | `bool` | `true` para conexión SSL directa (puerto 465); `false` para STARTTLS (puerto 587). |
-| `Username` | `string` | Usuario o cuenta de autenticación SMTP. |
-| `Password` | `string` | Contraseña o contraseña de aplicación SMTP. |
-| `SenderName` | `string` | Nombre visible del remitente. |
-| `SenderEmail` | `string` | Dirección de correo del remitente. |
-| `SubjectPrefix` | `string` | Prefijo en el asunto del correo. |
-| `Recipients` | `string[]` | Lista de correos electrónicos que recibirán el resumen HTML. |
+| Parámetro | Descripción |
+| :--- | :--- |
+| `Enabled` | Habilita o deshabilita el envío de correos (`true` / `false`). |
+| `SmtpHost` | Servidor SMTP saliente (`mail.gleb.cl`). |
+| `SmtpPort` | Puerto SMTP (`587` para STARTTLS o `465` para SSL). |
+| `UseSsl` | Indica si usa conexión SSL directa (`SslOnConnect`). |
+| `Username` / `Password` | Credenciales de autenticación SMTP. |
+| `SenderName` / `SenderEmail` | Nombre y dirección del remitente. |
+| `SubjectPrefix` | Prefijo del asunto del correo (`[Inventario YouBIM]`). |
+| `Recipients` | Lista de correos destinatarios del reporte diario. |
 
----
+## Seguridad de Credenciales
 
-## Guía de Publicación e Instalación en Servidor Windows
+> **Importante:** No suba al control de versiones valores reales de `AuthIdentifier`, `AuthSecretKey` ni `Password`. Configúrelos en el servidor mediante variables de entorno (`ExportSettings__AuthSecretKey`, `EmailSettings__Password`) o *User Secrets*.
 
-### 1. Requisitos previos en el servidor
-* Sistema Operativo Windows Server 2016 o superior / Windows 10/11.
-* Tener instalado el **.NET 10 Runtime** (o publicar en modo *Self-Contained* como se indica abajo para no depender de instalaciones previas en el servidor).
-* Permisos de lectura/escritura para la cuenta del servicio en la carpeta de instalación (para generar la carpeta `Logs\`) y en `OutputDirectory`.
-* Salida de red habilitada hacia `://youbim.com` (HTTPS/443) y hacia el servidor SMTP configurado.
+## Publicación e Instalación como Servicio de Windows
 
----
+1. **Publicar el proyecto** apuntando al archivo `.csproj`:
+   ```bash
+   dotnet publish glebNehuelbutaInventario.csproj -c Release -r win-x64 --self-contained false -o C:\Servicios\glebNehuelbutaInventario
+   ```
 
-### 2. Publicar el proyecto (Compilación)
-
-Abre una terminal en la carpeta del proyecto (`/code/glebNehuelbutaInventario`) y ejecuta:
-
-**Opción A: Autocontenido (Recomendado si el servidor no tiene .NET 10 instalado)**
-```bash
-dotnet publish -c Release -r win-x64 --self-contained true -o ./publish
-```
-
-**Opción B: Dependiente del Framework (Si el servidor ya tiene .NET 10 Runtime instalado)**
-```bash
-dotnet publish -c Release -r win-x64 --self-contained false -o ./publish
-```
-
----
-
-### 3. Copiar archivos al servidor
-1. Crea una carpeta de destino en el servidor, por ejemplo:
-   `C:\Servicios\glebNehuelbutaInventario`
-2. Copia todo el contenido generado dentro de `./publish` hacia `C:\Servicios\glebNehuelbutaInventario`.
-3. Abre `C:\Servicios\glebNehuelbutaInventario\appsettings.json` y verifica que:
-   * `"RunImmediately"` esté en `false`.
-   * Las credenciales de YouBIM, SMTP, destinatarios y `OutputDirectory` correspondan al entorno de producción.
-
----
-
-### 4. Instalar como Servicio de Windows
-
-Abre **PowerShell** o **Símbolo del sistema (CMD) como Administrador** y ejecuta los siguientes comandos:
-
-#### Crear el servicio
-*(Nota: Respeta el espacio obligatorio después de `binPath=` y `start=`)*
-
-```cmd
-sc.exe create "GlebNehuelbutaInventarioService" binPath= "C:\Servicios\glebNehuelbutaInventario\glebNehuelbutaInventario.exe" start= auto DisplayName= "Gleb Nehuelbuta - Exportación Inventario YouBIM"
-```
-
-#### Configurar descripción y recuperación automática ante fallos
-```cmd
-sc.exe description "GlebNehuelbutaInventarioService" "Servicio diario para exportar, consolidar y notificar inventarios desde la API de YouBIM."
-sc.exe failure "GlebNehuelbutaInventarioService" reset= 86400 actions= restart/60000/restart/60000/restart/60000
-```
-
-#### Iniciar el servicio
-```cmd
-sc.exe start "GlebNehuelbutaInventarioService"
-```
-
----
-
-### 5. Verificación y Auditoría
-
-1. **Estado del servicio:** Ejecuta `sc.exe query "GlebNehuelbutaInventarioService"` o abre `services.msc` para confirmar que el estado es **`RUNNING`**.
-2. **Logs de auditoría:** Verifica que se haya creado automáticamente la carpeta `C:\Servicios\glebNehuelbutaInventario\Logs\` con el archivo `inventario-YYYYMMDD.log`.
-
----
-
+2. **Registrar e iniciar el servicio en Windows** (PowerShell como Administrador):
+   ```powershell
+   sc.exe create "GlebNehuelbutaInventarioService" binPath= "C:\Servicios\glebNehuelbutaInventario\glebNehuelbutaInventario.exe" start= auto
+   sc.exe description "GlebNehuelbutaInventarioService" "Servicio de descarga diaria de inventario desde YouBIM."
+   sc.exe start "GlebNehuelbutaInventarioService"
+   ```
